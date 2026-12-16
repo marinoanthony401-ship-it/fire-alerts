@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HFD Fire Alerts</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#c62828">
+<script src="config.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 17px/1.45 -apple-system, system-ui, Segoe UI, Roboto, sans-serif; background: #141414; color: #eee; }
+  header { background: #c62828; padding: calc(env(safe-area-inset-top) + 18px) 20px 18px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; opacity: .85; font-size: 15px; }
+  main { padding: 20px; max-width: 560px; margin: auto; }
+  .card { background: #1f1f1f; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+  button { width: 100%; padding: 14px; font-size: 17px; font-weight: 600; border: 0; border-radius: 12px; background: #c62828; color: #fff; }
+  button.secondary { background: #333; margin-top: 10px; }
+  textarea { width: 100%; box-sizing: border-box; height: 90px; margin-top: 10px; background: #111; color: #9f9; border: 1px solid #333; border-radius: 8px; font: 12px monospace; }
+  .status { font-weight: 600; }
+  .ok { color: #7ee787; } .warn { color: #ffb347; }
+  .alert { border-left: 4px solid #c62828; padding: 8px 12px; margin: 10px 0; background: #181818; border-radius: 6px; white-space: pre-line; }
+  .alert small { color: #999; }
+  a { color: #ff8a80; }
+  ol { padding-left: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔥 HFD Fire Alerts</h1>
+  <p>Confirmed Houston fires, pushed to this phone.</p>
+</header>
+<main>
+  <div class="card" id="install" hidden>
+    <div class="status warn">Add this app to your Home Screen first</div>
+    <ol>
+      <li>Tap the Share button <b>⬆︎</b> in Safari.</li>
+      <li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+      <li>Open <b>Fire Alerts</b> from your Home Screen and come back here.</li>
+    </ol>
+  </div>
+
+  <div class="card" id="setup">
+    <div class="status" id="status">Checking…</div>
+    <p id="explain">Tap below and allow notifications.</p>
+    <button id="enable">Turn on fire alerts</button>
+    <div id="codeBox" hidden>
+      <p>Last step: send this code to Ant so the alert computer can reach this phone.</p>
+      <textarea id="code" readonly></textarea>
+      <button class="secondary" id="copy">Copy code</button>
+      <button class="secondary" id="share">Text / share code</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="status">Recent alerts</div>
+    <div id="alerts"><p><small>No alerts yet.</small></p></div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+
+function b64ToBytes(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+}
+
+function showCode(sub) {
+  const code = btoa(JSON.stringify(sub.toJSON()));
+  $("code").value = code;
+  $("codeBox").hidden = false;
+}
+
+async function refresh() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    if (isIOS && !standalone) { $("install").hidden = false; $("setup").hidden = true; return; }
+    $("status").textContent = "This browser can't receive push alerts.";
+    $("status").className = "status warn"; $("enable").hidden = true; return;
+  }
+  const reg = await navigator.serviceWorker.register("sw.js");
+  await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  if (sub && Notification.permission === "granted") {
+    $("status").textContent = "✅ Alerts are on for this phone";
+    $("status").className = "status ok";
+    $("explain").textContent = "Keep notifications allowed for this app. You can close it; alerts still arrive.";
+    $("enable").textContent = "Show my phone code again";
+  } else {
+    $("status").textContent = "Alerts are off";
+    $("status").className = "status warn";
+  }
+  loadAlerts();
+}
+
+async function enable() {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { alert("Notifications were blocked. Allow them in Settings for this app."); return; }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: b64ToBytes(window.VAPID_PUBLIC_KEY),
+      });
+    }
+    showCode(sub);
+    refresh();
+  } catch (e) {
+    $("status").textContent = "Couldn't turn on alerts: " + e.message;
+    $("status").className = "status warn";
+  }
+}
+
+async function loadAlerts() {
+  const cache = await caches.open("alerts");
+  const res = await cache.match("list");
+  const list = res ? await res.json() : [];
+  if (!list.length) return;
+  $("alerts").innerHTML = "";
+  for (const a of list) {
+    const div = document.createElement("div");
+    div.className = "alert";
+    const t = document.createElement("b"); t.textContent = a.title;
+    const b = document.createElement("div"); b.textContent = a.body || "";
+    const s = document.createElement("small"); s.textContent = new Date(a.at).toLocaleString();
+    div.append(t, b, s);
+    if (a.url) { const l = document.createElement("a"); l.href = a.url; l.textContent = "Open map"; l.target = "_blank"; div.append(document.createElement("br"), l); }
+    $("alerts").append(div);
+  }
+}
+
+$("enable").onclick = enable;
+$("copy").onclick = async () => { await navigator.clipboard.writeText($("code").value); $("copy").textContent = "Copied ✓"; };
+$("share").onclick = () => navigator.share ? navigator.share({ text: $("code").value }) : $("copy").click();
+document.addEventListener("visibilitychange", () => !document.hidden && loadAlerts());
+refresh();
+</script>
+</body>
+</html>
