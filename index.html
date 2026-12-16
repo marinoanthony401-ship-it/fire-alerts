@@ -19,6 +19,7 @@
   .card { background: #1f1f1f; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
   button { width: 100%; padding: 14px; font-size: 17px; font-weight: 600; border: 0; border-radius: 12px; background: #c62828; color: #fff; }
   button.secondary { background: #333; margin-top: 10px; }
+  #installBtn { margin: 0 0 10px; }
   textarea { width: 100%; box-sizing: border-box; height: 90px; margin-top: 10px; background: #111; color: #9f9; border: 1px solid #333; border-radius: 8px; font: 12px monospace; }
   .status { font-weight: 600; }
   .ok { color: #7ee787; } .warn { color: #ffb347; }
@@ -46,9 +47,10 @@
   <div class="card" id="setup">
     <div class="status" id="status">Checking…</div>
     <p id="explain">Tap below and allow notifications.</p>
+    <button id="installBtn" class="secondary" hidden>📲 Install app on this phone</button>
     <button id="enable">Turn on fire alerts</button>
     <div id="codeBox" hidden>
-      <p>Last step: send this code to Ant so the alert computer can reach this phone.</p>
+      <p>Last step: send this code to Ant so the alert computer can reach this phone. You only do this once.</p>
       <textarea id="code" readonly></textarea>
       <button class="secondary" id="copy">Copy code</button>
       <button class="secondary" id="share">Text / share code</button>
@@ -136,11 +138,23 @@ async function loadAlerts() {
   }
 }
 
+let installEvt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault(); installEvt = e; $("installBtn").hidden = false;
+});
+$("installBtn").onclick = async () => {
+  if (!installEvt) return;
+  installEvt.prompt(); await installEvt.userChoice; installEvt = null; $("installBtn").hidden = true;
+};
+
 $("enable").onclick = enable;
 $("copy").onclick = async () => { await navigator.clipboard.writeText($("code").value); $("copy").textContent = "Copied ✓"; };
 $("share").onclick = () => navigator.share ? navigator.share({ text: $("code").value }) : $("copy").click();
 document.addEventListener("visibilitychange", () => !document.hidden && loadAlerts());
-refresh();
+refresh().catch((e) => {
+  $("status").textContent = "Couldn't start the alert service on this browser: " + e.message;
+  $("status").className = "status warn";
+});
 </script>
 </body>
 </html>
