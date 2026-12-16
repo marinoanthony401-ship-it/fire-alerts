@@ -149,6 +149,32 @@ class CityPageWatcher:
     def save(self):
         self.state_path.write_text(json.dumps(self.state), encoding="utf-8")
 
+    @staticmethod
+    def _place(key):
+        _, address, cross = key.split("|", 2)
+        return address + "|" + cross
+
+    def _same_fire(self, state, key, now):
+        """An already-alerted fire at the same address in the last 3 hours (HFD sometimes
+        opens a second incident for the same fire)."""
+        place = self._place(key)
+        for k2, r2 in state.items():
+            if k2 != key and r2.get("alerted") and now - r2["t"] < 3 * 3600 and self._place(k2) == place:
+                return r2
+        return None
+
+    def _alert_once(self, state, key, rec, inc, reason, now, alerts):
+        rec["confirmed"] = True
+        dup = self._same_fire(state, key, now)
+        if dup is not None:  # same fire, second incident: no second alert
+            rec["alerted"], rec["alarm"] = True, max(inc["alarm"], dup["alarm"])
+            if inc["alarm"] > dup["alarm"] and inc["alarm"] >= 2:
+                dup["alarm"] = inc["alarm"]
+                alerts.append(build_alert(inc, self.topic, self.stations, "alarm level raised", upgrade=True, now=now))
+            return
+        rec["alerted"], rec["alarm"] = True, inc["alarm"]
+        alerts.append(build_alert(inc, self.topic, self.stations, reason, now=now))
+
     def process(self, incidents, now=None):
         now = time.time() if now is None else now
         first_run = self.state is None
@@ -163,16 +189,18 @@ class CityPageWatcher:
                     rec["confirmed"] = True  # already on the page when we started: don't alert
                     continue
                 if self.small_fires_too:
-                    rec["confirmed"] = True
-                    alerts.append(build_alert(inc, self.topic, self.stations, "fire call (small fires setting on)", now=now))
+                    self._alert_once(state, key, rec, inc, "fire call (small fires setting on)", now, alerts)
                     continue
             if not rec["confirmed"]:
                 reason = confirmation_reason(inc, rec["n"])
                 if reason:
-                    rec["confirmed"], rec["alarm"] = True, inc["alarm"]
-                    alerts.append(build_alert(inc, self.topic, self.stations, reason, now=now))
+                    self._alert_once(state, key, rec, inc, reason, now, alerts)
             elif inc["alarm"] > rec["alarm"] and inc["alarm"] >= 2:
-                rec["alarm"] = inc["alarm"]
+                # Raise every incident row for this fire so the upgrade is only sent once.
+                place = self._place(key)
+                for k2, r2 in state.items():
+                    if self._place(k2) == place:
+                        r2["alarm"] = max(r2["alarm"], inc["alarm"])
                 alerts.append(build_alert(inc, self.topic, self.stations, "alarm level raised", upgrade=True, now=now))
         for k in [k for k, v in state.items() if now - v["t"] > 36 * 3600]:
             del state[k]

@@ -59,3 +59,21 @@ def test_alert_shows_dispatch_and_confirm_times():
 def test_clock_shows_date_when_not_today():
     assert clock(dt.datetime(2026, 12, 14, 23, 50), dt.date(2026, 12, 15)) == "Dec 14 11:50 PM"
     assert clock(dt.datetime(2026, 12, 15, 9, 5), dt.date(2026, 12, 15)) == "9:05 AM"
+
+WOOD1 = row("WOODFOREST BLVD", "BLK WILD PLUM ST", "457W", "12/15/2026 19:47", "HOUSE ON FIRE", 1, "E074,L074,E072,D074")
+WOOD2 = row("WOODFOREST BLVD", "BLK WILD PLUM ST", "457W", "12/15/2026 19:51", "HOUSE ON FIRE", 1, "E074,L074,E072,D074,SF030,ARS718,E073,L072")
+WOOD2_2ALARM = WOOD2.replace("<td>1</td>", "<td>2</td>")
+
+def test_same_fire_two_incidents_alerts_once(tmp_path):
+    w = CityPageWatcher(tmp_path / "s.json", "t", [])
+    w.process([])
+    assert len(w.process(parse_incidents(page(WOOD1)))) == 1
+    assert w.process(parse_incidents(page(WOOD1, WOOD2))) == []          # second incident, same fire
+    up = w.process(parse_incidents(page(WOOD1, WOOD2_2ALARM)))           # grows to 2-alarm
+    assert len(up) == 1 and "Now 2-alarm" in up[0]["title"]
+    assert w.process(parse_incidents(page(WOOD1, WOOD2_2ALARM))) == []
+
+def test_same_place_after_startup_seed_still_alerts(tmp_path):
+    w = CityPageWatcher(tmp_path / "s.json", "t", [])
+    w.process(parse_incidents(page(WOOD1)))                              # was already burning at startup
+    assert len(w.process(parse_incidents(page(WOOD1, WOOD2)))) == 1      # never alerted before: alert
