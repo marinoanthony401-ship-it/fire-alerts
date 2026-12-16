@@ -76,10 +76,54 @@ class Transcriber:
 
 
 class Alerter:
-    def __init__(self, cfg):
+    """Sends alerts. Anything that can't be delivered is saved to pending_alerts.json and
+    retried every 30 seconds until it goes through, even across restarts."""
+
+    def __init__(self, cfg, pending_path=None):
         self.cfg = cfg
         self.recent = {}  # normalized text -> time sent
         self.web = WebPusher()
+        self.lock = threading.Lock()
+        self.pending_path = Path(pending_path or HERE / "pending_alerts.json")
+        try:
+            self.pending = json.loads(self.pending_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.pending = []
+
+    def _save_pending(self):
+        self.pending_path.write_text(json.dumps(self.pending), encoding="utf-8")
+
+    def deliver(self, alert, now=None):
+        """Send now; if that fails, queue it to retry until it is delivered."""
+        now = time.time() if now is None else now
+        try:
+            self.send(alert)
+            log.warning("ALERT SENT: %s", alert["title"])
+        except Exception as e:
+            log.error("Alert not sent yet, will keep retrying: %s (%s)", alert["title"], e)
+            with self.lock:
+                self.pending.append({"made": now, "alert": alert})
+                self._save_pending()
+
+    def retry_pending(self, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            queue, self.pending = self.pending, []
+        still = []
+        for item in queue:
+            alert = dict(item["alert"])
+            late_min = int((now - item["made"]) // 60)
+            if late_min >= 5:
+                alert["message"] = f"(Delayed {late_min} min by a connection problem)\n" + alert.get("message", "")
+            try:
+                self.send(alert)
+                log.warning("ALERT SENT after retry: %s", alert["title"])
+            except Exception:
+                still.append(item)
+        with self.lock:
+            self.pending = still + self.pending  # keep order; include anything queued meanwhile
+            self._save_pending()
+        return len(self.pending)
 
     def send(self, payload):
         """Send to the home-screen app (web push) and/or ntfy, whichever is set up."""
@@ -116,52 +160,39 @@ class Alerter:
             log.info("Fire call, but not his stations. Skipped (only_my_stations is on).")
             return
         self.recent[key] = now
-        try:
-            self.send(alert)
-            log.warning("ALERT SENT: %s", alert["title"])
-        except Exception as e:  # keep listening even if a send fails
-            log.error("Could not send alert: %s", e)
+        self.deliver(alert)
 
 
-def page_cycle(watcher, alerter, cfg, pending, incidents, now=None):
-    """One check of the city page. Alerts that fail to send are retried for 30 minutes,
-    so a network blip (or no phone signed up yet) doesn't lose a fire."""
-    now = time.time() if now is None else now
-    fresh = [(now, a) for a in watcher.process(incidents, now)
-             if not (cfg["only_my_stations"] and "Station" not in a["title"])]
-    still = []
-    for made, alert in pending + fresh:
-        if now - made > 30 * 60:
-            log.error("Gave up sending after 30 min: %s", alert["title"])
+def page_cycle(watcher, alerter, cfg, incidents, now=None):
+    """One check of the city page: alert on newly confirmed fires."""
+    for alert in watcher.process(incidents, now):
+        if cfg["only_my_stations"] and "Station" not in alert["title"]:
             continue
-        try:
-            alerter.send(alert)
-            log.warning("ALERT SENT: %s", alert["title"])
-        except Exception as e:
-            log.error("Alert not sent yet (will retry): %s (%s)", alert["title"], e)
-            still.append((made, alert))
-    return still
+        alerter.deliver(alert, now)
 
 
 def run_page(cfg, alerter):
     w = CityPageWatcher(HERE / "city_page_state.json", cfg["ntfy_topic"], cfg["stations"],
                         cfg["small_fires_too"])
     log.info("Checking Houston's Active Incidents page every %ss.", cfg["page_check_seconds"])
-    pending = []
     while True:
         try:
-            incidents = w.fetch()
+            page_cycle(w, alerter, cfg, w.fetch())
         except Exception as e:
             log.error("City page check failed: %s", e)
-            incidents = None
-        if incidents is not None:
-            try:
-                pending = page_cycle(w, alerter, cfg, pending, incidents)
-            except Exception as e:
-                log.error("City page processing failed: %s", e)
-        elif pending:
-            pending = page_cycle(w, alerter, cfg, pending, [])  # still retry unsent alerts
         time.sleep(cfg["page_check_seconds"])
+
+
+def run_retries(alerter):
+    if alerter.pending:
+        log.info("%d unsent alert(s) from before; retrying.", len(alerter.pending))
+    while True:
+        time.sleep(30)
+        try:
+            if alerter.pending:
+                alerter.retry_pending()
+        except Exception as e:
+            log.error("Retry failed: %s", e)
 
 
 def run_registrations(cfg, alerter):
@@ -278,14 +309,15 @@ def main():
         alerter.handle(transcribe(sys.argv[2]))
         return
     log.info("HFD Fire Alerts running (%s).", ", ".join(cfg["sources"]))
-    threads = [threading.Thread(target=run_registrations, args=(cfg, alerter), daemon=True)]
+    threads = [threading.Thread(target=run_registrations, args=(cfg, alerter), daemon=True),
+               threading.Thread(target=run_retries, args=(alerter,), daemon=True)]
     if "page" in cfg["sources"]:
         threads.append(threading.Thread(target=run_page, args=(cfg, alerter), daemon=True))
     if "sdr" in radio:
         threads.append(threading.Thread(target=run_folder, args=(cfg, transcribe, alerter), daemon=True))
     if "input" in radio:
         threads.append(threading.Thread(target=run_input, args=(cfg, transcribe, alerter), daemon=True))
-    if len(threads) == 1:
+    if len(threads) == 2:
         sys.exit('No sources set. Put "page", "sdr" and/or "input" in "sources" in config.json.')
     for t in threads:
         t.start()

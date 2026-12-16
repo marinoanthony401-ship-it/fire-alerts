@@ -1,11 +1,9 @@
 
-keys.json
-phones.json
-config.json
-city_page_state.json
-listener.log
 .venv/
 __pycache__/
-registration_state.json
-web-backup-*
-power-undo.txt
+city_page_state.json
+config.json
+keys.json
+listener.log
+pending_alerts.json
+phones.json

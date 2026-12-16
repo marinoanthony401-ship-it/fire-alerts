@@ -44,7 +44,8 @@ is off for Chrome, so alerts arrive instantly while the phone sleeps.
 - "🔥 CONFIRMED <fire type>": a Houston fire is confirmed (see table above). Address, cross street,
   why it's confirmed, units, Key Map page; tap to open Google Maps.
 - "⬆️ Now 2-alarm: <fire type>": a confirmed fire goes to 2nd alarm or higher.
-- Alerts that can't be delivered (internet blip) are retried for 30 minutes.
+- Alerts that can't be delivered (internet or push service problem) are saved and retried every
+  30 seconds until they go through, even after a restart. Late ones say how late they are.
 
 ## Settings
 - `only_my_stations`: only alert when his stations' units are on the call.
