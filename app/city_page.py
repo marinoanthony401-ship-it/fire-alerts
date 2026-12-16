@@ -5,6 +5,7 @@ The page refreshes about every 5 minutes. A fire counts as confirmed when HFD:
   - sends arson investigators (ARS units) or a safety officer (SF units), or
   - keeps adding units after the first dispatch (3+ extra units).
 """
+import datetime as dt
 import html as htmllib
 import json
 import logging
@@ -85,7 +86,22 @@ def maps_link(inc):
         f"{inc['address']} & {cross}, Houston, TX")
 
 
-def build_alert(inc, topic, stations, reason, upgrade=False):
+def clock(t: dt.datetime, today: dt.date = None) -> str:
+    """7:12 PM, or Dec 14 7:12 PM if it isn't today (works on Windows, no %-I)."""
+    today = today or dt.date.today()
+    s = t.strftime("%I:%M %p").lstrip("0")
+    return s if t.date() == today else t.strftime("%b ") + str(t.day) + " " + s
+
+
+def dispatch_time(inc):
+    """The city page's call time (when units were dispatched), e.g. '12/15/2026 17:12'."""
+    try:
+        return dt.datetime.strptime(inc["called"], "%m/%d/%Y %H:%M")
+    except (ValueError, KeyError):
+        return None
+
+
+def build_alert(inc, topic, stations, reason, upgrade=False, now=None):
     mine = stations_involved(inc, stations)
     cross = re.sub(r"^BLK\s+", "", inc["cross"], flags=re.I)
     if upgrade:
@@ -95,15 +111,23 @@ def build_alert(inc, topic, stations, reason, upgrade=False):
     if mine:
         title += f" · Station {' & '.join(map(str, mine))}"
     link = maps_link(inc)
+    confirmed_dt = dt.datetime.fromtimestamp(now) if now is not None else dt.datetime.now()
+    sent_dt = dispatch_time(inc)
+    dispatched = clock(sent_dt, confirmed_dt.date()) if sent_dt else inc["called"]
+    confirmed = clock(confirmed_dt, confirmed_dt.date())
+    label = "Upgraded" if upgrade else "Confirmed"
     return {
         "topic": topic,
         "title": title,
         "message": "\n".join([
             f"{inc['address']} at {cross}",
-            f"Why confirmed: {reason}",
-            f"Called {inc['called']} · Key Map {inc['keymap']}",
+            f"Dispatched {dispatched} · {label} {confirmed}",
+            f"Why: {reason}",
             f"Units: {' '.join(inc['units'])}",
+            f"Key Map {inc['keymap']}",
         ]),
+        "dispatched": dispatched,
+        "confirmed": confirmed,
         "priority": 5,
         "tags": ["fire_engine"],
         "click": link,
@@ -140,16 +164,16 @@ class CityPageWatcher:
                     continue
                 if self.small_fires_too:
                     rec["confirmed"] = True
-                    alerts.append(build_alert(inc, self.topic, self.stations, "fire call (small fires setting on)"))
+                    alerts.append(build_alert(inc, self.topic, self.stations, "fire call (small fires setting on)", now=now))
                     continue
             if not rec["confirmed"]:
                 reason = confirmation_reason(inc, rec["n"])
                 if reason:
                     rec["confirmed"], rec["alarm"] = True, inc["alarm"]
-                    alerts.append(build_alert(inc, self.topic, self.stations, reason))
+                    alerts.append(build_alert(inc, self.topic, self.stations, reason, now=now))
             elif inc["alarm"] > rec["alarm"] and inc["alarm"] >= 2:
                 rec["alarm"] = inc["alarm"]
-                alerts.append(build_alert(inc, self.topic, self.stations, "alarm level raised", upgrade=True))
+                alerts.append(build_alert(inc, self.topic, self.stations, "alarm level raised", upgrade=True, now=now))
         for k in [k for k, v in state.items() if now - v["t"] > 36 * 3600]:
             del state[k]
         self.state = state

@@ -77,11 +77,13 @@ def build_alert(text: str, topic: str, stations, heard_at: str, confirmed=None):
     lines = [text.strip()]
     if km:
         lines.append(f"Key Map {km.group(1).upper().replace(' ', '')}")
-    lines.append(f"Heard {heard_at}")
+    lines.insert(1, f"Dispatched {heard_at} (heard on radio)")
     alert = {
         "topic": topic,
         "title": title,
         "message": "\n".join(lines),
+        "dispatched": heard_at,
+        "confirmed": heard_at if confirmed else None,
         "priority": (5 if confirmed else 3),
         "tags": ["fire_engine"],
     }

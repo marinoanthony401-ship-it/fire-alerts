@@ -18,7 +18,8 @@ self.addEventListener("push", (event) => {
     const cache = await caches.open("alerts");
     const res = await cache.match("list");
     const list = res ? await res.json() : [];
-    list.unshift({ title: d.title, body: d.body, url: d.url, at: new Date().toISOString() });
+    list.unshift({ title: d.title, body: d.body, url: d.url, at: new Date().toISOString(),
+                   dispatched: d.dispatched || null, confirmed: d.confirmed || null, delayed: d.delayed || null });
     await cache.put("list", new Response(JSON.stringify(list.slice(0, 20))));
   })());
 });

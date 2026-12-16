@@ -25,6 +25,8 @@
   .ok { color: #7ee787; } .warn { color: #ffb347; }
   .alert { border-left: 4px solid #c62828; padding: 8px 12px; margin: 10px 0; background: #181818; border-radius: 6px; white-space: pre-line; }
   .alert small { color: #999; }
+  .alert .when { color: #ffd54f; font-weight: 600; margin: 2px 0; }
+  .alert .late { color: #ff8a80; font-weight: 600; margin: 2px 0; }
   a { color: #ff8a80; }
   ol { padding-left: 20px; }
 </style>
@@ -137,9 +139,26 @@ async function loadAlerts() {
     const div = document.createElement("div");
     div.className = "alert";
     const t = document.createElement("b"); t.textContent = a.title;
-    const b = document.createElement("div"); b.textContent = a.body || "";
-    const s = document.createElement("small"); s.textContent = new Date(a.at).toLocaleString();
-    div.append(t, b, s);
+    div.append(t);
+    if (a.dispatched) {
+      const when = document.createElement("div");
+      when.className = "when";
+      when.textContent = "Dispatched " + a.dispatched + (a.confirmed ? " · Confirmed " + a.confirmed : "");
+      div.append(when);
+    }
+    if (a.delayed) {
+      const late = document.createElement("div");
+      late.className = "late";
+      late.textContent = "⚠️ This alert arrived " + a.delayed + " min late (connection problem)";
+      div.append(late);
+    }
+    // Body minus lines already shown above
+    const body = (a.body || "").split("\n")
+      .filter((l) => !/^Dispatched /.test(l) && !/^\(Delayed /.test(l)).join("\n");
+    const b = document.createElement("div"); b.textContent = body;
+    const s = document.createElement("small");
+    s.textContent = "Received " + new Date(a.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    div.append(b, s);
     if (a.url) { const l = document.createElement("a"); l.href = a.url; l.textContent = "Open map"; l.target = "_blank"; div.append(document.createElement("br"), l); }
     $("alerts").append(div);
   }

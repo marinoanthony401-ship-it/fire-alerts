@@ -45,3 +45,17 @@ def test_small_fires_setting(tmp_path):
     w = CityPageWatcher(tmp_path / "s.json", "t", [], small_fires_too=True)
     w.process([])
     assert len(w.process(parse_incidents(page(CAR)))) == 1
+
+import datetime as dt
+from city_page import build_alert, clock
+
+def test_alert_shows_dispatch_and_confirm_times():
+    inc = parse_incidents(page(HOUSE1))[0]           # called 12/15/2026 17:12
+    now = dt.datetime(2026, 12, 15, 17, 24).timestamp()
+    a = build_alert(inc, "t", [], "1-alarm working fire", now=now)
+    assert a["dispatched"] == "5:12 PM" and a["confirmed"] == "5:24 PM"
+    assert a["message"].splitlines()[1] == "Dispatched 5:12 PM · Confirmed 5:24 PM"
+
+def test_clock_shows_date_when_not_today():
+    assert clock(dt.datetime(2026, 12, 14, 23, 50), dt.date(2026, 12, 15)) == "Dec 14 11:50 PM"
+    assert clock(dt.datetime(2026, 12, 15, 9, 5), dt.date(2026, 12, 15)) == "9:05 AM"

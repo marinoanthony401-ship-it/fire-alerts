@@ -115,6 +115,7 @@ class Alerter:
             late_min = int((now - item["made"]) // 60)
             if late_min >= 5:
                 alert["message"] = f"(Delayed {late_min} min by a connection problem)\n" + alert.get("message", "")
+                alert["delayed"] = late_min
             try:
                 self.send(alert)
                 log.warning("ALERT SENT after retry: %s", alert["title"])

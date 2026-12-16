@@ -131,6 +131,9 @@ class WebPusher:
             "body": alert.get("message", ""),
             "url": alert.get("click"),
             "urgent": alert.get("priority", 3) >= 5,
+            "dispatched": alert.get("dispatched"),
+            "confirmed": alert.get("confirmed"),
+            "delayed": alert.get("delayed"),
         })
         webpush(sub, payload, vapid_private_key=vapid, ttl=3600,
                 vapid_claims={"sub": self.contact}, headers={"Urgency": "high"})

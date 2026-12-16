@@ -35,3 +35,7 @@ def test_confirmation_phrases():
     assert confirmation_phrase("Engine 17 second alarm assignment 1200 Fulton Street")
     assert confirmation_phrase("2-alarm fire")
     assert not confirmation_phrase("Engine 1, check for fire, 400 Main Street")
+
+def test_radio_alert_has_dispatch_time():
+    a = build_alert("Engine 23 working fire 1234 Main Street", "t", [23], "7:12:05 PM", confirmed="working fire")
+    assert a["dispatched"] == "7:12:05 PM" and "Dispatched 7:12:05 PM (heard on radio)" in a["message"]
