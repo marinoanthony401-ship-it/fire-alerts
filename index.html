@@ -6,6 +6,7 @@
 <title>HFD Fire Alerts</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#c62828">
 <script src="config.js"></script>
@@ -49,8 +50,9 @@
     <p id="explain">Tap below and allow notifications.</p>
     <button id="installBtn" class="secondary" hidden>📲 Install app on this phone</button>
     <button id="enable">Turn on fire alerts</button>
+    <p id="moreHelp" hidden><a href="#" id="showCode">No confirmation alert after 2 minutes? Show setup code</a></p>
     <div id="codeBox" hidden>
-      <p>Last step: send this code to Ant so the alert computer can reach this phone. You only do this once.</p>
+      <p>Send this code to Ant so the alert computer can reach this phone. You only do this once.</p>
       <textarea id="code" readonly></textarea>
       <button class="secondary" id="copy">Copy code</button>
       <button class="secondary" id="share">Text / share code</button>
@@ -79,6 +81,15 @@ function showCode(sub) {
   $("codeBox").hidden = false;
 }
 
+// Tell the alert PC about this phone (it checks this private channel every 20 seconds).
+async function register(sub) {
+  const res = await fetch("https://ntfy.sh/" + window.REG_TOPIC, {
+    method: "POST",
+    body: JSON.stringify(sub.toJSON()),
+  });
+  if (!res.ok) throw new Error("sign-up channel returned " + res.status);
+}
+
 async function refresh() {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
     if (isIOS && !standalone) { $("install").hidden = false; $("setup").hidden = true; return; }
@@ -92,7 +103,9 @@ async function refresh() {
     $("status").textContent = "✅ Alerts are on for this phone";
     $("status").className = "status ok";
     $("explain").textContent = "Keep notifications allowed for this app. You can close it; alerts still arrive.";
-    $("enable").textContent = "Show my phone code again";
+    $("enable").hidden = true;
+    $("moreHelp").hidden = false;
+    register(sub).catch(() => {});  // harmless repeat; makes sure the PC knows this phone
   } else {
     $("status").textContent = "Alerts are off";
     $("status").className = "status warn";
@@ -112,8 +125,18 @@ async function enable() {
         applicationServerKey: b64ToBytes(window.VAPID_PUBLIC_KEY),
       });
     }
-    showCode(sub);
-    refresh();
+    let registered = true;
+    try {
+      await register(sub);
+    } catch (e) {
+      registered = false;  // couldn't reach the sign-up channel: fall back to sending the code by hand
+    }
+    await refresh();
+    if (registered) {
+      $("explain").textContent = "A \"Fire alerts are set up\" notification should arrive within a minute. You can close the app; alerts still arrive.";
+    } else {
+      showCode(sub);
+    }
   } catch (e) {
     $("status").textContent = "Couldn't turn on alerts: " + e.message;
     $("status").className = "status warn";
@@ -148,6 +171,12 @@ $("installBtn").onclick = async () => {
 };
 
 $("enable").onclick = enable;
+$("showCode").onclick = async (e) => {
+  e.preventDefault();
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  if (sub) showCode(sub);
+};
 $("copy").onclick = async () => { await navigator.clipboard.writeText($("code").value); $("copy").textContent = "Copied ✓"; };
 $("share").onclick = () => navigator.share ? navigator.share({ text: $("code").value }) : $("copy").click();
 document.addEventListener("visibilitychange", () => !document.hidden && loadAlerts());
