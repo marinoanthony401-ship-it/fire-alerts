@@ -1,0 +1,18 @@
+{
+  "ntfy_topic": "",
+  "stations": [],
+  "only_my_stations": false,
+
+  "sources": ["page"],
+
+  "page_check_seconds": 60,
+  "small_fires_too": false,
+
+  "recordings_folder": "C:\\Users\\YOU\\SDRTrunk\\recordings",
+  "talkgroup_filter": "40002",
+  "radio_heads_up": false,
+  "input_device": null,
+  "input_threshold": 0.02,
+  "whisper_model": "small.en",
+  "dedupe_seconds": 180
+}

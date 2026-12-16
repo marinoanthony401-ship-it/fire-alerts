@@ -1,0 +1,162 @@
+"""Houston's public Active Incidents page: parse it and spot fires once they're confirmed.
+
+The page refreshes about every 5 minutes. A fire counts as confirmed when HFD:
+  - raises the alarm level to 1 or more (working fire), or
+  - sends arson investigators (ARS units) or a safety officer (SF units), or
+  - keeps adding units after the first dispatch (3+ extra units).
+"""
+import html as htmllib
+import json
+import logging
+import re
+import time
+import urllib.parse
+from pathlib import Path
+
+import requests
+
+SOURCE_URL = "https://cohweb.houstontx.gov/ActiveIncidents/Combined.aspx?agency=F"
+log = logging.getLogger("hfd")
+
+FIRE_TYPE = re.compile(r"FIRE|SMOKE", re.I)
+NOT_FIRE_TYPE = re.compile(r"ALARM", re.I)
+CONFIRM_UNIT = re.compile(r"^(ARS|SF)\d+", re.I)
+CHIEF_PREFIXES = {"BC", "D", "DC", "SC", "ARS", "SF"}
+
+
+def _clean(s):
+    s = re.sub(r"<[^>]*>", "", s)
+    return re.sub(r"\s+", " ", htmllib.unescape(s)).strip()
+
+
+def parse_incidents(page_html):
+    start = page_html.find('id="GridView2"')
+    if start < 0:
+        raise ValueError("Incident table not found (page layout changed?)")
+    end = page_html.find("</table>", start)
+    table = page_html[start:end if end > 0 else None]
+    out = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", table, re.S | re.I):
+        cells = [_clean(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
+        if len(cells) < 7:
+            continue
+        address, cross, keymap, called, itype, alarm, units = cells[:7]
+        out.append({
+            "address": address, "cross": cross, "keymap": keymap, "called": called,
+            "type": itype, "alarm": int(alarm) if alarm.isdigit() else 0,
+            "units": [u for u in re.split(r"[\s,]+", units) if u],
+        })
+    return out
+
+
+def is_fire(inc):
+    return bool(FIRE_TYPE.search(inc["type"])) and not NOT_FIRE_TYPE.search(inc["type"])
+
+
+def incident_key(inc):
+    return "|".join([inc["called"], inc["address"], inc["cross"]])
+
+
+def unit_station(unit):
+    m = re.match(r"^([A-Z]+)0*(\d+)$", unit.upper())
+    if not m or m.group(1) in CHIEF_PREFIXES:
+        return None
+    return int(m.group(2))
+
+
+def stations_involved(inc, stations):
+    wanted = set(stations)
+    return sorted({s for s in map(unit_station, inc["units"]) if s is not None and s in wanted})
+
+
+def confirmation_reason(inc, first_unit_count):
+    if inc["alarm"] >= 1:
+        return f"{inc['alarm']}-alarm working fire"
+    if any(CONFIRM_UNIT.match(u) for u in inc["units"]):
+        return "arson/safety units sent"
+    if len(inc["units"]) - first_unit_count >= 3:
+        return "extra units added"
+    return None
+
+
+def maps_link(inc):
+    cross = re.sub(r"^BLK\s+", "", inc["cross"], flags=re.I)
+    return "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote(
+        f"{inc['address']} & {cross}, Houston, TX")
+
+
+def build_alert(inc, topic, stations, reason, upgrade=False):
+    mine = stations_involved(inc, stations)
+    cross = re.sub(r"^BLK\s+", "", inc["cross"], flags=re.I)
+    if upgrade:
+        title = f"⬆️ Now {inc['alarm']}-alarm: {inc['type']}"
+    else:
+        title = f"🔥 CONFIRMED {inc['type']}"
+    if mine:
+        title += f" · Station {' & '.join(map(str, mine))}"
+    link = maps_link(inc)
+    return {
+        "topic": topic,
+        "title": title,
+        "message": "\n".join([
+            f"{inc['address']} at {cross}",
+            f"Why confirmed: {reason}",
+            f"Called {inc['called']} · Key Map {inc['keymap']}",
+            f"Units: {' '.join(inc['units'])}",
+        ]),
+        "priority": 5,
+        "tags": ["fire_engine"],
+        "click": link,
+        "actions": [{"action": "view", "label": "Open map", "url": link}],
+    }
+
+
+class CityPageWatcher:
+    """Remembers fires across checks and returns alerts for newly confirmed ones."""
+
+    def __init__(self, state_path, topic, stations, small_fires_too=False):
+        self.state_path = Path(state_path)
+        self.topic, self.stations, self.small_fires_too = topic, stations, small_fires_too
+        try:
+            self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.state = None  # first run
+
+    def save(self):
+        self.state_path.write_text(json.dumps(self.state), encoding="utf-8")
+
+    def process(self, incidents, now=None):
+        now = time.time() if now is None else now
+        first_run = self.state is None
+        state = self.state or {}
+        alerts = []
+        for inc in filter(is_fire, incidents):
+            key = incident_key(inc)
+            rec = state.get(key)
+            if rec is None:
+                rec = state[key] = {"t": now, "n": len(inc["units"]), "confirmed": False, "alarm": inc["alarm"]}
+                if first_run:
+                    rec["confirmed"] = True  # already on the page when we started: don't alert
+                    continue
+                if self.small_fires_too:
+                    rec["confirmed"] = True
+                    alerts.append(build_alert(inc, self.topic, self.stations, "fire call (small fires setting on)"))
+                    continue
+            if not rec["confirmed"]:
+                reason = confirmation_reason(inc, rec["n"])
+                if reason:
+                    rec["confirmed"], rec["alarm"] = True, inc["alarm"]
+                    alerts.append(build_alert(inc, self.topic, self.stations, reason))
+            elif inc["alarm"] > rec["alarm"] and inc["alarm"] >= 2:
+                rec["alarm"] = inc["alarm"]
+                alerts.append(build_alert(inc, self.topic, self.stations, "alarm level raised", upgrade=True))
+        for k in [k for k, v in state.items() if now - v["t"] > 36 * 3600]:
+            del state[k]
+        self.state = state
+        self.save()
+        return alerts
+
+    def fetch(self):
+        r = requests.get(SOURCE_URL, timeout=20, headers={"User-Agent": "Mozilla/5.0 (personal fire alert app)"})
+        r.raise_for_status()
+        return parse_incidents(r.text)
